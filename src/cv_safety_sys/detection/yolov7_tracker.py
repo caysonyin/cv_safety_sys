@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-视频文物跟踪系统
-实时检测、选择和跟踪文物，保持目标ID
-"""
+"""基于YOLOv7-tiny的文物检测与跟踪工具集。"""
+
+from __future__ import annotations
 
 import sys
 import time
@@ -14,8 +13,11 @@ import cv2
 import numpy as np
 import torch
 
-# 添加yolov7目录到Python路径
-sys.path.append('yolov7')
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+YOLO_DIR = REPO_ROOT / "yolov7"
+if str(YOLO_DIR) not in sys.path:
+    sys.path.insert(0, str(YOLO_DIR))
 
 try:  # 优先使用本地yolov7工具函数
     from utils.general import non_max_suppression, scale_coords
@@ -45,6 +47,8 @@ EXCLUDED_CLASSES = {
 
 HIGH_ANTIQUITY_CLASSES = {'bottle', 'wine glass', 'cup', 'bowl', 'vase', 'book', 'clock', 'scissors'}
 MEDIUM_ANTIQUITY_CLASSES = {'teddy bear', 'potted plant'}
+
+DEFAULT_YOLO_MODEL_PATH = REPO_ROOT / "models" / "yolov7-tiny.pt"
 
 class SimpleTracker:
     """简单的目标跟踪器，基于质心距离的贪心匹配。"""
@@ -143,6 +147,8 @@ class VideoRelicTracker:
         device,
         confidence_threshold: float = 0.1,
         window_name: Optional[str] = None,
+        *,
+        create_window: bool = True,
     ):
         self.model = model
         self.device = device
@@ -156,10 +162,12 @@ class VideoRelicTracker:
             else "文物跟踪系统 - 点击选择文物，按Enter确认，按ESC退出"
         )
         self.confidence_threshold = confidence_threshold
+        self._create_window = create_window
 
         # 创建窗口
-        cv2.namedWindow(self.window_name, cv2.WINDOW_NORMAL)
-        cv2.setMouseCallback(self.window_name, self.mouse_callback)
+        if self._create_window:
+            cv2.namedWindow(self.window_name, cv2.WINDOW_NORMAL)
+            cv2.setMouseCallback(self.window_name, self.mouse_callback)
 
     def _prepare_image(self, frame: np.ndarray) -> torch.Tensor:
         """预处理输入图像以便进行模型推理"""
@@ -211,18 +219,8 @@ class VideoRelicTracker:
     def mouse_callback(self, event, x, y, flags, param):
         """鼠标回调函数"""
         if event == cv2.EVENT_LBUTTONDOWN:
-            # 检查点击是否在某个检测框内
-            clicked_relic = self.get_clicked_relic(x, y)
-            if clicked_relic is not None:
-                if clicked_relic in self.selected_relics:
-                    # 如果已选中，则取消选择
-                    self.selected_relics.remove(clicked_relic)
-                    print(f"取消选择文物 {clicked_relic}")
-                else:
-                    # 如果未选中，则选择
-                    self.selected_relics.add(clicked_relic)
-                    print(f"选择文物 {clicked_relic}")
-    
+            self.handle_click(x, y)
+
     def get_clicked_relic(self, x, y):
         """获取点击的文物ID"""
         for detection in self.relic_detections:
@@ -230,6 +228,29 @@ class VideoRelicTracker:
             if x1 <= x <= x2 and y1 <= y <= y2:
                 return detection.get('track_id', None)
         return None
+
+    def toggle_relic_selection(self, relic_id: Optional[int]) -> None:
+        """根据给定的ID切换文物选中状态。"""
+        if relic_id is None:
+            return
+        if relic_id in self.selected_relics:
+            self.selected_relics.remove(relic_id)
+            print(f"取消选择文物 {relic_id}")
+        else:
+            self.selected_relics.add(relic_id)
+            print(f"选择文物 {relic_id}")
+
+    def clear_selection(self) -> None:
+        """取消所有选中的文物。"""
+        if self.selected_relics:
+            self.selected_relics.clear()
+            print("已清空所有选中文物")
+
+    def handle_click(self, x: int, y: int) -> None:
+        """用于交互界面处理点击事件。"""
+        clicked_relic = self.get_clicked_relic(x, y)
+        if clicked_relic is not None:
+            self.toggle_relic_selection(clicked_relic)
     
     def _detect_all_objects(self, frame: np.ndarray) -> List[Dict[str, object]]:
         """运行一次YOLO检测并返回所有检测结果。"""
@@ -505,9 +526,11 @@ class VideoRelicTracker:
         cap.release()
         cv2.destroyAllWindows()
 
-def download_yolov7_tiny(destination: Path = Path("yolov7-tiny.pt")) -> Optional[Path]:
-    """下载YOLOv7-tiny预训练模型"""
+def download_yolov7_tiny(destination: Path = DEFAULT_YOLO_MODEL_PATH) -> Optional[Path]:
+    """下载YOLOv7-tiny预训练模型到``models/``目录。"""
+
     model_url = "https://github.com/WongKinYiu/yolov7/releases/download/v0.1/yolov7-tiny.pt"
+    destination.parent.mkdir(parents=True, exist_ok=True)
 
     if destination.exists():
         print(f"模型文件已存在: {destination}")
@@ -553,6 +576,7 @@ def main():
     parser = argparse.ArgumentParser(description='视频文物跟踪系统')
     parser.add_argument('--source', type=str, default='0', help='视频源 (0=摄像头, 或视频文件路径)')
     parser.add_argument('--conf', type=float, default=0.1, help='置信度阈值')
+    parser.add_argument('--yolo-model', type=str, default=str(DEFAULT_YOLO_MODEL_PATH), help='YOLO 模型路径')
     
     args = parser.parse_args()
     
@@ -560,7 +584,7 @@ def main():
     print("实时检测、选择和跟踪文物")
     
     # 下载模型
-    model_path = download_yolov7_tiny()
+    model_path = download_yolov7_tiny(Path(args.yolo_model))
     if model_path is None:
         return
 
